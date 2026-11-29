@@ -9,7 +9,7 @@ import { LinkButton } from '@astrojs/starlight/components';
 import HeroIcon from '../../../components/HeroIcon.astro';
 import Faq from '../../../components/Faq.astro';
 
-<p class="splash-lede">A systemd timer that does not run is usually not enabled, has an <code>OnCalendar=</code> line systemd rejected or reads differently, was edited without a <code>daemon-reload</code>, missed its time while the machine was off, or is waiting for a previous run that never ended. systemd can tell you which in two commands. Here is how to read them, fix each cause, and notice the next time a timer goes quiet.</p>
+<p class="splash-lede">A systemd timer that does not run is usually not enabled, has an <code>OnCalendar=</code> line systemd rejected or reads differently, was edited without a <code>daemon-reload</code>, missed its time while the machine was off, or is waiting for a previous run that never ended. A few systemd commands tell you which. Here is how to read them, fix each cause, and notice the next time a timer goes quiet.</p>
 
 ## Why is my systemd timer not running?
 
@@ -19,11 +19,11 @@ A timer does no work itself: when it elapses, it starts a service, by default th
 systemctl list-timers --all
 ```
 
-Each line shows `NEXT` (when it will run), `LEFT`, `LAST` (when it last ran), `PASSED`, the `UNIT` and the service it `ACTIVATES`. A timer missing from the list, or with no `NEXT`, is the answer: systemd will not start it. A timer with a `NEXT` in the future and a recent `LAST` did run: look at the service instead (cause 6).
+Each line shows `NEXT` (when it will run), `LEFT`, `LAST` (when it last ran), `PASSED`, the `UNIT` and the service it `ACTIVATES`. A timer missing from the list, or with no `NEXT`, is the answer: systemd will not start it. For a user timer, run `systemctl --user list-timers --all`: the plain command lists only the system’s timers. A timer with a `NEXT` in the future and a recent `LAST` did run: look at the service instead (cause 6).
 
 ### 1. The timer is not enabled or not started
 
-Enabling the service does nothing for the schedule; the **timer** is what must be enabled and started. And `systemctl enable` alone does not start it until the next boot: the systemctl manual notes that enabling does *"not"* start the unit, and points to `--now` for that. The timer also needs an `[Install]` section, or `enable` has nothing to hook it to:
+Enabling the service does nothing for the schedule; the **timer** is what must be enabled and started. And `systemctl enable` alone does not start it until the next boot: the systemctl manual notes that enabling *"does not have the effect of also starting any of the units being enabled"*, and points to `--now` for that. The timer also needs an `[Install]` section, or `enable` has nothing to hook it to:
 
 ```ini title="/etc/systemd/system/backup.timer"
 [Timer]
@@ -52,7 +52,7 @@ backup.timer: Timer unit lacks value setting. Refusing.
 
 A misspelled setting is worse, because the timer still loads and the setting is simply dropped: `Persistant=true` gives `Unknown key name 'Persistant' in section 'Timer', ignoring.`
 
-A valid expression can still mean something else than you think. Test it before you rely on it; the documentation says `systemd-analyze calendar` is there *"to validate and normalize calendar time specifications"*, and it also prints the next run:
+A valid expression can still mean something other than you meant. Test it before you rely on it; the documentation says `systemd-analyze calendar` is there *"to validate and normalize calendar time specifications"*, and it also prints the next run:
 
 ```text
 $ systemd-analyze calendar "*-02-30 00:00"
@@ -60,11 +60,11 @@ Normalized form: *-02-30 00:00:00
     Next elapse: never
 ```
 
-Watch the time zone too. Calendar times are in the machine's time zone unless the expression names one, and many servers and containers run in UTC: a timer meant for 02:00 in Paris runs at 02:00 UTC there. Check with `timedatectl`, or write the zone into the expression: `OnCalendar=*-*-* 02:00 Europe/Paris`.
+Watch the time zone too. Calendar times are in the machine’s time zone unless the expression names one, and many servers and containers run in UTC: a timer meant for 02:00 in Paris runs at 02:00 UTC there. Check with `timedatectl`, or write the zone into the expression: `OnCalendar=*-*-* 02:00 Europe/Paris`.
 
 ### 3. The change was never loaded
 
-systemd reads unit files when it loads them, not every time they change on disk. After editing a timer, the old schedule stays in force until you reload, and `systemctl status` warns that the unit file changed on disk. The systemd.unit manual's instruction is to *"use systemctl daemon-reload"*:
+systemd reads unit files when it loads them, not every time they change on disk. After editing a timer, the old schedule stays in force until you reload, and `systemctl status` warns that the unit file changed on disk. The systemd.unit manual’s instruction is to *"use systemctl daemon-reload"*:
 
 ```bash
 systemctl daemon-reload
@@ -101,18 +101,18 @@ systemctl status backup.service      # Active: failed (Result: exit-code)
 journalctl -u backup.service -n 50   # the script's own output and errors
 ```
 
-The usual reasons are those of any scheduled job: a `PATH` or environment that is not the one of your shell, a missing permission, a network that is not up yet.
+The usual reasons are those of any scheduled job: a `PATH` or environment that is not your shell’s, a missing permission, a network that is not up yet.
 
 ### 7. Two less common cases
 
-- **A user timer** (`systemctl --user`) runs inside that user's service manager, which by default exists only while the user is logged in. `loginctl enable-linger <user>` keeps it: *"a user manager is spawned for the user at boot and kept around after logouts."*
-- **`OnUnitActiveSec=` alone.** It counts from when the service was last activated, and after a boot there is no such moment yet. The documentation's example of a regular interval pairs it with `OnBootSec=`: one gives the first run, the other every run after it.
+- **A user timer** (`systemctl --user`) runs inside that user’s service manager, which by default exists only while the user is logged in. `loginctl enable-linger <user>` keeps it: *"a user manager is spawned for the user at boot and kept around after logouts."*
+- **`OnUnitActiveSec=` alone.** It counts from when the service was last activated, and after a boot there is no such moment yet. The documentation’s example of a regular interval pairs it with `OnBootSec=`: one gives the first run, the other every run after it.
 
 ## Why nothing tells you
 
-None of these causes raises an alarm. A timer that is not enabled, a calendar that was rejected at load, a missed run, a hung service: all of them produce no failure, because nothing ran. systemd's own `OnFailure=` only helps with cause 6: it starts a unit when the service *"enters the "failed" state"*, and a run that never happens never gets there.
+None of these causes raises an alarm. A timer that is not enabled, a calendar that was rejected at load, a missed run, a hung service: all of them produce no failure, because nothing ran. systemd’s own `OnFailure=` only helps with cause 6: it starts a unit when the service *"enters the ‘failed’ state"*, and a run that never happens never gets there.
 
-The signal that covers every case is the **missing run**. Have the job report each successful run to a service that knows the schedule and alerts when a report does not arrive, a [dead man’s switch](/dead-mans-switch/). With SilenceWatch, that is one `curl` in the service, sent only if the script succeeded:
+The signal that covers every case is the **missing run**. Have the job report each successful run to a service that knows the schedule and alerts when a report does not arrive, a [dead man’s switch](/dead-mans-switch/). With SilenceWatch, that is one `curl` in the service, sent only if the script succeeded. Create the check with the same schedule as the timer, here cron `0 2 * * *` in the time zone the timer runs in, and a grace period longer than the job (see [schedules and states](/docs/schedules-and-states/)):
 
 ```ini title="/etc/systemd/system/backup.service"
 [Service]
