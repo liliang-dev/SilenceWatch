@@ -1,0 +1,151 @@
+---
+title: "Timer systemd qui ne se lance pas : les causes"
+description: "Un timer systemd qui ne se déclenche jamais : pas activé, calendrier refusé, modification non rechargée, exécution manquée, service bloqué. Le vérifier, le corriger."
+template: splash
+date: 2026-11-29
+---
+
+import { LinkButton } from '@astrojs/starlight/components';
+import HeroIcon from '../../../../components/HeroIcon.astro';
+import Faq from '../../../../components/Faq.astro';
+
+<p class="splash-lede">Un timer systemd qui ne se lance pas n’est le plus souvent pas activé, a une ligne <code>OnCalendar=</code> que systemd a refusée ou lit autrement, a été modifié sans <code>daemon-reload</code>, a manqué son heure pendant que la machine était éteinte, ou attend une exécution précédente qui ne s’est jamais terminée. systemd dit laquelle en deux commandes. Voici comment les lire, corriger chaque cause, et le savoir la prochaine fois qu’un timer se tait.</p>
+
+## Pourquoi mon timer systemd ne se lance pas ?
+
+Un timer ne fait aucun travail lui-même : quand il arrive à échéance, il démarre un service, par défaut celui qui porte le même nom (`backup.timer` démarre `backup.service`). Il y a donc deux unités à regarder. Commencez par la liste des timers que systemd a chargés :
+
+```bash
+systemctl list-timers --all
+```
+
+Chaque ligne donne `NEXT` (la prochaine exécution), `LEFT`, `LAST` (la dernière), `PASSED`, l’unité (`UNIT`) et le service qu’elle démarre (`ACTIVATES`). Un timer absent de la liste, ou sans `NEXT`, est la réponse : systemd ne le lancera pas. Un timer avec un `NEXT` dans le futur et un `LAST` récent a bien tourné : c’est le service qu’il faut regarder (cause 6).
+
+### 1. Le timer n’est pas activé ou pas démarré
+
+Activer le service ne fait rien pour la planification : c’est le **timer** qu’il faut activer et démarrer. Et `systemctl enable` seul ne le démarre qu’au prochain démarrage de la machine : le manuel de systemctl précise que l’activation ne démarre *« pas »* l’unité, et renvoie à `--now` pour cela. Le timer a aussi besoin d’une section `[Install]`, sans quoi `enable` n’a rien à quoi le rattacher :
+
+```ini title="/etc/systemd/system/backup.timer"
+[Timer]
+OnCalendar=*-*-* 02:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl enable --now backup.timer
+```
+
+Pour le confirmer, `systemctl status backup.timer` affiche `inactive (dead)` pour un timer qui n’est pas démarré, et `disabled` pour un timer qui ne reviendra pas après un redémarrage.
+
+### 2. Le calendrier n’est pas celui que vous avez écrit
+
+`OnCalendar=` n’utilise pas la syntaxe de cron. Une ligne copiée d’une crontab est refusée, et le timer avec elle :
+
+```text
+$ systemd-analyze verify ./backup.timer
+backup.timer:2: Failed to parse calendar specification, ignoring: 0 2 * * *
+backup.timer: Timer unit lacks value setting. Refusing.
+```
+
+Un réglage mal orthographié est pire, car le timer se charge quand même et le réglage est simplement ignoré : `Persistant=true` donne `Unknown key name 'Persistant' in section 'Timer', ignoring.`
+
+Une expression valide peut aussi vouloir dire autre chose que ce que vous pensez. Testez-la avant de vous y fier : la documentation indique que `systemd-analyze calendar` sert à *« valider et normaliser »* les expressions de calendrier, et la commande affiche aussi la prochaine échéance :
+
+```text
+$ systemd-analyze calendar "*-02-30 00:00"
+Normalized form: *-02-30 00:00:00
+    Next elapse: never
+```
+
+Attention aussi au fuseau horaire. Les heures du calendrier sont celles du fuseau de la machine, sauf si l’expression en nomme un, et beaucoup de serveurs et de conteneurs tournent en UTC : un timer prévu pour 2 h à Paris y tourne à 2 h UTC. Vérifiez avec `timedatectl`, ou écrivez le fuseau dans l’expression : `OnCalendar=*-*-* 02:00 Europe/Paris`.
+
+### 3. La modification n’a jamais été chargée
+
+systemd lit les fichiers d’unité quand il les charge, pas à chaque modification sur le disque. Après avoir modifié un timer, l’ancienne planification reste en vigueur jusqu’au rechargement, et `systemctl status` prévient que le fichier a changé sur le disque. Le manuel systemd.unit demande d’utiliser *« systemctl daemon-reload »* :
+
+```bash
+systemctl daemon-reload
+systemctl restart backup.timer
+```
+
+Pour le confirmer, comparez la colonne `NEXT` de `list-timers` avec la planification écrite dans le fichier.
+
+### 4. La machine était éteinte à l’heure prévue
+
+Un timer `OnCalendar=` qui aurait dû se déclencher pendant que la machine était éteinte, ou pendant que le timer était arrêté, ne **rattrape pas** l’exécution par défaut. `Persistent=true` change cela : systemd garde la date de la dernière exécution et, au démarrage suivant, lance le service tout de suite si une exécution a été manquée. Le manuel précise que ce réglage n’agit que *« sur les timers configurés avec `OnCalendar=` »*. Une machine en veille, elle, est un autre cas : le timer se déclenche une fois au réveil.
+
+Pour le confirmer, regardez `LAST` : une date plus ancienne que ce que la planification permet, sur une machine redémarrée ou arrêtée vers cette période.
+
+### 5. L’exécution précédente ne s’est jamais terminée
+
+Quand un timer arrive à échéance alors que son service tourne encore, systemd ne lance pas une seconde exécution : le service *« n’est pas redémarré, mais simplement laissé en cours »*. Un job qui reste bloqué, sur un appel réseau sans délai maximal par exemple, empêche donc toutes les exécutions suivantes. Et un service `Type=oneshot`, le cas habituel derrière un timer, n’a pas de délai de démarrage par défaut : `TimeoutStartSec=` est *« désactivé par défaut »* pour lui, et `RuntimeMaxSec=` n’a *« aucun effet »* sur lui.
+
+Pour le confirmer, `systemctl status backup.service` affiche `activating (start)` bien après l’heure où le job aurait dû finir. Donnez une limite au job, pour qu’une exécution bloquée échoue au lieu de bloquer les suivantes :
+
+```ini title="/etc/systemd/system/backup.service"
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/backup.sh
+TimeoutStartSec=30min
+```
+
+### 6. Le timer tourne, le service échoue
+
+Parfois, le timer a fait sa part et le job non. `LAST` est récent, mais rien n’a été produit :
+
+```bash
+systemctl status backup.service      # Active: failed (Result: exit-code)
+journalctl -u backup.service -n 50   # la sortie et les erreurs du script
+```
+
+Les raisons habituelles sont celles de tout job planifié : un `PATH` ou un environnement qui n’est pas celui de votre shell, une permission manquante, un réseau pas encore disponible.
+
+### 7. Deux cas moins fréquents
+
+- **Un timer utilisateur** (`systemctl --user`) tourne dans le gestionnaire de services de cet utilisateur, qui par défaut n’existe que tant que l’utilisateur est connecté. `loginctl enable-linger <utilisateur>` le maintient : un gestionnaire est alors lancé pour l’utilisateur au démarrage et conservé après ses déconnexions.
+- **`OnUnitActiveSec=` seul.** Il compte à partir de la dernière activation du service, et après un démarrage ce moment n’existe pas encore. L’exemple de la documentation pour un intervalle régulier l’associe à `OnBootSec=` : l’un donne la première exécution, l’autre toutes les suivantes.
+
+## Pourquoi rien ne vous prévient
+
+Aucune de ces causes ne déclenche d’alarme. Un timer non activé, un calendrier refusé au chargement, une exécution manquée, un service bloqué : aucun ne produit d’échec, puisque rien n’a tourné. Le `OnFailure=` de systemd n’aide que pour la cause 6 : il démarre une unité quand le service *« passe à l’état "failed" »*, et une exécution qui n’a jamais lieu n’y arrive jamais.
+
+Le signal qui couvre tous les cas, c’est **l’exécution manquante**. Faites signaler chaque exécution réussie à un service qui connaît la planification et alerte quand le signal n’arrive pas, un [dead man’s switch](/fr/dead-mans-switch/). Avec SilenceWatch, c’est un `curl` dans le service, envoyé seulement si le script a réussi :
+
+```ini title="/etc/systemd/system/backup.service"
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '/usr/local/bin/backup.sh && curl -fsS -m 10 --retry 3 https://app.silencewatch.com/p/<ping-key>'
+TimeoutStartSec=30min
+```
+
+Dès lors, un timer désactivé, un calendrier refusé, une exécution manquée, un service bloqué ou en échec finissent tous de la même façon : pas de ping, et une alerte une fois le délai de grâce écoulé. Les [exemples](/fr/docs/cron-examples/) couvrent de la même façon crontab, Docker et Kubernetes.
+
+<div class="sw-cta">
+  <LinkButton href="/fr/docs/cron-examples/" variant="primary">Exemples systemd et cron <HeroIcon name="arrow" /></LinkButton>
+  <LinkButton href="https://app.silencewatch.com/login" variant="secondary">Être alerté quand un job s’arrête <HeroIcon name="arrow" /></LinkButton>
+</div>
+
+## Questions fréquentes
+
+<Faq
+  title="Questions fréquentes : timers systemd qui ne se lancent pas"
+  items={[
+    { q: 'Pourquoi mon timer systemd ne se déclenche-t-il pas ?', a: 'Le plus souvent, le timer lui-même n’a jamais été activé et démarré (systemctl enable --now nom.timer), sa ligne OnCalendar= a été refusée ou désigne une autre heure que prévu, il a été modifié sans systemctl daemon-reload, ou l’exécution précédente de son service est encore active. systemctl list-timers --all et systemctl status sur les deux unités disent laquelle.' },
+    { q: 'Comment savoir quand un timer systemd tournera la prochaine fois ?', a: 'systemctl list-timers --all affiche la prochaine et la dernière exécution de chaque timer chargé. Pour tester une expression avant de l’utiliser, systemd-analyze calendar affiche sa forme normalisée et sa prochaine échéance.' },
+    { q: 'Un timer systemd rattrape-t-il les exécutions manquées après un redémarrage ?', a: 'Seulement avec Persistent=true, et seulement pour les timers OnCalendar= : systemd lance alors le service une fois au démarrage si une exécution a été manquée pendant que la machine était éteinte. Une exécution manquée pendant une mise en veille est rattrapée au réveil.' },
+    { q: 'Pourquoi mon timer systemd se lance-t-il un peu en retard ?', a: 'AccuracySec= vaut une minute par défaut : systemd peut démarrer le service n’importe quand dans cette fenêtre, pour regrouper les réveils. Mettez AccuracySec=1s si la seconde compte, et vérifiez qu’aucun RandomizedDelaySec= n’ajoute de délai.' },
+    { q: 'Comment être alerté quand un timer systemd ne tourne plus ?', a: 'Faites signaler chaque exécution réussie à un service qui l’attend selon la même planification et alerte quand elle manque, un dead man’s switch. OnFailure= seul ne couvre que les exécutions qui démarrent et échouent.' },
+  ]}
+/>
+
+## Voir aussi
+
+<ul class="sw-related">
+  <li><a href="/fr/blog/cron-not-running/">Cron qui ne s’exécute pas</a></li>
+  <li><a href="/fr/blog/backup-monitoring/">Surveiller une sauvegarde cron</a></li>
+  <li><a href="/fr/blog/kubernetes-cronjob-monitoring/">Surveiller un CronJob Kubernetes</a></li>
+  <li><a href="/fr/docs/cron-examples/">Exemples : cron, systemd, Docker…</a></li>
+</ul>
