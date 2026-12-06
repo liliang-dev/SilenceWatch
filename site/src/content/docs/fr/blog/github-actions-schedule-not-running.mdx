@@ -48,7 +48,7 @@ La règle des 60 jours s’appliquera de nouveau : si le dépôt reste calme, le
 
 Trois pièges reviennent souvent :
 
-- **Il est en UTC.** *« Par défaut, les workflows planifiés tournent en UTC. »* Un `0 2 * * *` prévu pour 2 h à Paris tourne à 2 h UTC. Convertissez l’heure, ou donnez un fuseau horaire à la planification, ce que GitHub accepte désormais sous la forme d’un nom IANA :
+- **Il est en UTC.** *« Par défaut, les workflows planifiés tournent en UTC. »* Un `30 4 * * *` prévu pour 4 h 30 à Paris tourne à 4 h 30 UTC. Convertissez l’heure, ou donnez un fuseau horaire à la planification, ce que GitHub accepte désormais sous la forme d’un nom IANA :
 
   ```yaml
   on:
@@ -76,7 +76,7 @@ Une exécution planifiée qui échoue prévient bien quelqu’un, mais pas forc�
 
 ## Pourquoi rien ne vous prévient
 
-Un workflow désactivé, une planification qui n’existe que sur une autre branche, une exécution abandonnée : aucun ne produit d’exécution en échec, donc aucun n’envoie de notification. (Un fichier illisible apparaît une fois, comme exécution « Invalid workflow file » sur le push qui l’a cassé, puis plus jamais.) L’onglet Actions montre ce qui a tourné, jamais ce qui aurait dû tourner.
+Un workflow désactivé, une planification qui n’existe que sur une autre branche, une exécution abandonnée : aucun ne produit d’exécution en échec, donc aucun n’envoie de notification. (Un fichier illisible apparaît comme exécution « Invalid workflow file » sur le push qui l’a cassé, pas à l’heure prévue.) L’onglet Actions montre ce qui a tourné, jamais ce qui aurait dû tourner.
 
 Pour voir le manque, faites signaler chaque exécution réussie à un service qui connaît la planification et alerte quand le signal n’arrive pas, un [dead man’s switch](/fr/dead-mans-switch/). Avec SilenceWatch, c’est une étape à la fin du job, avec l’URL de ping gardée dans un secret du dépôt :
 
@@ -98,7 +98,7 @@ jobs:
         run: curl -fsS -m 10 --retry 3 "${{ secrets.SILENCEWATCH_PING_URL }}/fail"
 ```
 
-Donnez au check le même cron et le même fuseau horaire (UTC, sauf si la planification indique `timezone`), et un délai de grâce qui couvre les retards que vous acceptez ; la page [planifications et états](/fr/docs/schedules-and-states/) explique le fonctionnement du délai de grâce. Une exécution en retard au-delà, qui ne démarre jamais ou qui échoue, déclenche alors une alerte, quelle que soit la personne qui a modifié le cron en dernier.
+Donnez au check le même cron et le même fuseau horaire (UTC, sauf si la planification indique `timezone`), et un délai de grâce qui couvre les retards que vous acceptez ; la page [planifications et états](/fr/docs/schedules-and-states/) explique le fonctionnement du délai de grâce. Une exécution en retard au-delà, qui ne démarre jamais ou qui échoue, déclenche alors une alerte, quelle que soit la personne qui a modifié le cron ou réactivé le workflow en dernier.
 
 <div class="sw-cta">
   <LinkButton href="/fr/docs/cron-examples/" variant="primary">Exemples GitHub Actions et cron <HeroIcon name="arrow" /></LinkButton>

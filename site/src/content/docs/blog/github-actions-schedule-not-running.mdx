@@ -48,7 +48,7 @@ The 60-day rule will apply again: if the repository stays quiet, the workflow wi
 
 Three things catch people out:
 
-- **It is in UTC.** *"By default, scheduled workflows run in UTC."* A `0 2 * * *` meant for 02:00 in Paris runs at 02:00 UTC. Either convert the time, or give the schedule a time zone, which GitHub now accepts as an IANA name:
+- **It is in UTC.** *"By default, scheduled workflows run in UTC."* A `30 4 * * *` meant for 04:30 in Paris runs at 04:30 UTC. Either convert the time, or give the schedule a time zone, which GitHub now accepts as an IANA name:
 
   ```yaml
   on:
@@ -58,7 +58,7 @@ Three things catch people out:
   ```
 
 - **Only five POSIX fields.** *"GitHub Actions does not support the non-standard syntax `@yearly`, `@monthly`, `@weekly`, `@daily`, `@hourly`, and `@reboot`."* And *"the shortest interval you can run scheduled workflows is once every 5 minutes."*
-- **The value must be quoted.** In YAML, a value that starts with `*` is an alias, so `cron: * * * * *` is not a string at all and the file does not parse: a YAML parser stops with `while scanning an alias`. Always write the cron between quotes. To confirm, look in the Actions tab for an “Invalid workflow file” run on the commit that changed the file.
+- **The value must be quoted.** In YAML, a value that starts with `*` is an alias, so `cron: * * * * *` is not a string at all and the file does not parse: a YAML parser stops with `while scanning an alias`. Always write the cron between quotes. To confirm, look in the Actions tab for an "Invalid workflow file" run on the commit that changed the file.
 
 Adding `workflow_dispatch:` next to `schedule:` lets you start the workflow by hand from the Actions tab, which separates "the job fails" from "the schedule does not fire".
 
@@ -76,7 +76,7 @@ A scheduled run that fails does notify someone, but maybe not you: *"Notificatio
 
 ## Why nothing tells you
 
-A disabled workflow, a schedule that only exists on another branch, a dropped run: none of them produces a failed run, so none of them sends a notification. (A file that does not parse shows up once, as an “Invalid workflow file” run on the push that broke it, and then never again.) The Actions tab shows what ran, never what should have.
+A disabled workflow, a schedule that only exists on another branch, a dropped run: none of them produces a failed run, so none of them sends a notification. (A file that does not parse shows up as an "Invalid workflow file" run on the push that broke it, not at the scheduled time.) The Actions tab shows what ran, never what should have.
 
 The way to see the gap is to have each successful run report itself to a service that knows the schedule and alerts when a report does not arrive, a [dead man’s switch](/dead-mans-switch/). With SilenceWatch, that is one step at the end of the job, with the ping URL kept in a repository secret:
 
@@ -98,7 +98,7 @@ jobs:
         run: curl -fsS -m 10 --retry 3 "${{ secrets.SILENCEWATCH_PING_URL }}/fail"
 ```
 
-Give the check the same cron and time zone (UTC, unless the schedule sets `timezone`), and a grace period that covers the delays you are willing to accept; the [schedules and states](/docs/schedules-and-states/) page explains how the grace period works. A run that is late beyond it, never starts, or fails then raises an alert, whoever last edited the cron.
+Give the check the same cron and time zone (UTC, unless the schedule sets `timezone`), and a grace period that covers the delays you are willing to accept; the [schedules and states](/docs/schedules-and-states/) page explains how the grace period works. A run that is late beyond it, never starts, or fails then raises an alert, whoever last edited the cron or re-enabled the workflow.
 
 <div class="sw-cta">
   <LinkButton href="/docs/cron-examples/" variant="primary">GitHub Actions and cron examples <HeroIcon name="arrow" /></LinkButton>
