@@ -1,0 +1,128 @@
+---
+title: "Cron GitHub Actions qui ne se lance pas : causes"
+description: "Un workflow GitHub Actions planifié qui ne tourne pas : hors branche par défaut, désactivé après 60 jours, cron en UTC, retardé ou abandonné. Vérifier et corriger."
+template: splash
+date: 2026-12-06
+---
+
+import { LinkButton } from '@astrojs/starlight/components';
+import HeroIcon from '../../../../components/HeroIcon.astro';
+import Faq from '../../../../components/Faq.astro';
+
+<p class="splash-lede">Un workflow GitHub Actions déclenché par <code>schedule</code> qui ne tourne pas n’est le plus souvent pas sur la branche par défaut, a été désactivé après 60 jours sans activité, a un cron qui désigne une autre heure ou ne se lit pas, ou a été retardé ou abandonné par GitHub sous la charge. Les trois premières causes se corrigent ; la dernière se détecte seulement. Voici comment les distinguer, et comment savoir qu’une exécution planifiée n’a pas eu lieu.</p>
+
+## Pourquoi mon workflow planifié ne se lance pas ?
+
+Commencez par demander à GitHub si le workflow est actif et s’il a déjà tourné selon sa planification :
+
+```bash
+gh api repos/OWNER/REPO/actions/workflows --jq '.workflows[] | "\(.state)\t\(.path)"'
+gh run list --workflow nightly.yml --event schedule
+```
+
+La première commande affiche l’état de chaque workflow : `active`, ou la raison pour laquelle il ne l’est pas, comme `disabled_inactivity` ou `disabled_manually`. La seconde liste les exécutions lancées par la planification. Une liste vide pour un workflow actif oriente vers les causes 1 et 3 ; une liste avec des trous, vers la cause 4.
+
+### 1. Le workflow n’est pas sur la branche par défaut
+
+La documentation de GitHub est brève : les workflows planifiés ne tournent *« que sur la branche par défaut »*. L’événement `schedule` ne déclenche une exécution *« que si le fichier du workflow existe sur la branche par défaut »*, et l’exécution utilise *« le dernier commit de la branche par défaut »*. Une planification ajoutée sur une branche de fonctionnalité, ou fusionnée dans `develop` alors que la branche par défaut est `main`, ne tourne pas tant qu’elle n’a pas atteint la branche par défaut. Il en va de même d’une modification du cron : tant qu’elle n’y est pas fusionnée, l’ancienne planification reste en vigueur.
+
+Pour le confirmer, ouvrez le fichier du workflow sur la branche par défaut, ou vérifiez laquelle est la branche par défaut dans les paramètres du dépôt.
+
+### 2. GitHub a désactivé le workflow
+
+Un workflow peut être désactivé sans que personne ne touche à son fichier :
+
+- **Après 60 jours sans activité.** *« Dans un dépôt public, les workflows planifiés sont automatiquement désactivés quand aucune activité n’a eu lieu dans le dépôt depuis 60 jours. »* Un job nocturne dans un dépôt calme s’arrête tout simplement ; l’état du workflow devient `disabled_inactivity`.
+- **Dans un fork.** *« Quand un dépôt public est forké, les workflows planifiés sont désactivés par défaut. »*
+- **À la main**, depuis l’onglet Actions ou avec `gh workflow disable` ; l’état est alors `disabled_manually`.
+
+Pour le corriger, ouvrez le workflow dans l’onglet Actions et cliquez sur **Enable workflow**, ou lancez :
+
+```bash
+gh workflow enable nightly.yml
+```
+
+La règle des 60 jours s’appliquera de nouveau : si le dépôt reste calme, le workflow sera désactivé deux mois plus tard.
+
+### 3. Le cron n’est pas celui que vous croyez
+
+Trois pièges reviennent souvent :
+
+- **Il est en UTC.** *« Par défaut, les workflows planifiés tournent en UTC. »* Un `0 2 * * *` prévu pour 2 h à Paris tourne à 2 h UTC. Convertissez l’heure, ou donnez un fuseau horaire à la planification, ce que GitHub accepte désormais sous la forme d’un nom IANA :
+
+  ```yaml
+  on:
+    schedule:
+      - cron: '0 2 * * *'
+        timezone: 'Europe/Paris'
+  ```
+
+- **Seulement cinq champs POSIX.** GitHub Actions ne prend pas en charge la syntaxe non standard `@yearly`, `@monthly`, `@weekly`, `@daily`, `@hourly` et `@reboot`. Et *« l’intervalle le plus court possible pour un workflow planifié est d’une fois toutes les 5 minutes »*.
+- **La valeur doit être entre guillemets.** En YAML, une valeur qui commence par `*` est un alias : `cron: * * * * *` n’est donc pas une chaîne de caractères et le fichier ne se lit pas ; un analyseur YAML s’arrête sur `while scanning an alias`. Écrivez toujours le cron entre guillemets.
+
+Ajouter `workflow_dispatch:` à côté de `schedule:` permet de lancer le workflow à la main depuis l’onglet Actions, et de distinguer « le job échoue » de « la planification ne se déclenche pas ».
+
+### 4. GitHub a retardé ou abandonné l’exécution
+
+Cette cause-là n’est pas une erreur dans votre workflow. La documentation prévient : l’événement `schedule` *« peut être retardé pendant les périodes de forte charge »* de GitHub Actions, ces périodes *« incluent le début de chaque heure »*, et *« si la charge est suffisamment élevée, certains jobs en file d’attente peuvent être abandonnés »*.
+
+L’ampleur dépend du dépôt et du moment, mais elle peut être grande. Sur notre propre dépôt public, un workflow planifié toutes les cinq minutes (`*/5 * * * *`), dont le job se termine en bien moins d’une minute, a tourné **15 fois sur les sept jours précédant le 6 décembre 2026**, pour 2 016 échéances prévues, et est resté une fois 25 heures sans exécution. Toutes les exécutions lancées ont réussi : rien dans l’historique du workflow ne montre celles qui n’ont jamais démarré.
+
+Pour réduire le retard, suivez le conseil de GitHub et planifiez le workflow *« à un autre moment de l’heure »* : `17 2 * * *` plutôt que `0 2 * * *`. Pour être sûr qu’un job tourne à une heure donnée, un workflow planifié n’est pas le bon outil : un cron ou un timer systemd sur une machine que vous contrôlez, ou un planificateur dans votre application, tourne quand on le lui demande.
+
+### 5. Il a tourné, et l’e-mail d’échec est parti chez quelqu’un d’autre
+
+Une exécution planifiée qui échoue prévient bien quelqu’un, mais pas forcément vous : les notifications des workflows planifiés sont envoyées *« à l’utilisateur qui a modifié en dernier la syntaxe cron »* du fichier. Si cette personne travaille désormais sur autre chose, les échecs restent sans lecteur. La liste des exécutions de la première commande les montre, tout comme l’onglet Actions.
+
+## Pourquoi rien ne vous prévient
+
+Un workflow désactivé, une planification qui n’existe que sur une autre branche, un cron illisible, une exécution abandonnée : aucun ne produit d’exécution en échec, donc aucun n’envoie de notification. L’onglet Actions montre ce qui a tourné, jamais ce qui aurait dû tourner.
+
+Pour voir le manque, faites signaler chaque exécution réussie à un service qui connaît la planification et alerte quand le signal n’arrive pas, un [dead man’s switch](/fr/dead-mans-switch/). Avec SilenceWatch, c’est une étape à la fin du job, avec l’URL de ping gardée dans un secret du dépôt :
+
+```yaml title=".github/workflows/nightly.yml"
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./scripts/nightly.sh
+      - name: Report the run
+        if: success()
+        run: curl -fsS -m 10 --retry 3 "${{ secrets.SILENCEWATCH_PING_URL }}"
+      - name: Report the failure
+        if: failure()
+        run: curl -fsS -m 10 --retry 3 "${{ secrets.SILENCEWATCH_PING_URL }}/fail"
+```
+
+Donnez au check le même cron, en UTC, et un délai de grâce qui couvre les retards que vous acceptez ; la page [planifications et états](/fr/docs/schedules-and-states/) explique le fonctionnement du délai de grâce. Une exécution en retard au-delà, qui ne démarre jamais ou qui échoue, déclenche alors une alerte, quelle que soit la personne qui a modifié le cron en dernier.
+
+<div class="sw-cta">
+  <LinkButton href="/fr/docs/cron-examples/" variant="primary">Exemples GitHub Actions et cron <HeroIcon name="arrow" /></LinkButton>
+  <LinkButton href="https://app.silencewatch.com/login" variant="secondary">Être alerté quand un job s’arrête <HeroIcon name="arrow" /></LinkButton>
+</div>
+
+## Questions fréquentes
+
+<Faq
+  title="Questions fréquentes : workflows GitHub Actions planifiés qui ne se lancent pas"
+  items={[
+    { q: 'Pourquoi ma planification cron GitHub Actions ne se lance-t-elle pas ?', a: 'Le plus souvent, le fichier du workflow n’est pas sur la branche par défaut, GitHub a désactivé le workflow après 60 jours sans activité dans un dépôt public, ou le cron désigne une autre heure que prévu parce qu’il est en UTC. GitHub peut aussi retarder les exécutions planifiées sous la charge, et en abandonner certaines.' },
+    { q: 'Les workflows planifiés tournent-ils sur les autres branches ?', a: 'Non. Les workflows planifiés ne tournent que sur la branche par défaut, avec son dernier commit, et seulement si le fichier du workflow y existe.' },
+    { q: 'Quel fuseau horaire utilise un cron GitHub Actions ?', a: 'UTC par défaut. Une planification peut indiquer un fuseau horaire avec un nom IANA, comme Europe/Paris, à côté de son cron.' },
+    { q: 'Comment réactiver un workflow planifié que GitHub a désactivé ?', a: 'Ouvrez-le dans l’onglet Actions et cliquez sur Enable workflow, ou lancez gh workflow enable avec le nom du fichier du workflow. Dans un dépôt public, il sera de nouveau désactivé après 60 autres jours sans activité.' },
+    { q: 'Comment être alerté quand un workflow planifié ne tourne pas ?', a: 'Faites signaler chaque exécution réussie à un service qui l’attend selon la même planification et alerte quand elle manque, un dead man’s switch. GitHub ne prévient que des exécutions qui démarrent et échouent, et seulement l’utilisateur qui a modifié le cron en dernier.' },
+  ]}
+/>
+
+## Voir aussi
+
+<ul class="sw-related">
+  <li><a href="/fr/blog/cron-not-running/">Cron qui ne s’exécute pas</a></li>
+  <li><a href="/fr/blog/systemd-timer-not-running/">Timer systemd qui ne se lance pas</a></li>
+  <li><a href="/fr/blog/kubernetes-cronjob-monitoring/">Surveiller un CronJob Kubernetes</a></li>
+  <li><a href="/fr/docs/cron-examples/">Exemples : cron, GitHub Actions, Docker…</a></li>
+</ul>
