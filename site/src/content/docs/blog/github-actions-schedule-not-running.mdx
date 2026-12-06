@@ -9,7 +9,7 @@ import { LinkButton } from '@astrojs/starlight/components';
 import HeroIcon from '../../../components/HeroIcon.astro';
 import Faq from '../../../components/Faq.astro';
 
-<p class="splash-lede">A GitHub Actions workflow on <code>schedule</code> that does not run is usually not on the default branch, was disabled after 60 days without activity, has a cron that means another time or does not parse, or was delayed or dropped by GitHub under load. The first three you can fix; the last you can only detect. Here is how to tell them apart, and how to know when a scheduled run did not happen.</p>
+<p class="splash-lede">A GitHub Actions workflow on <code>schedule</code> that does not run is usually not on the default branch, was disabled after 60 days without activity in a public repository, has a cron that means another time or does not parse, or was delayed or dropped by GitHub under load. The first three you can fix; the last you can only detect. Here is how to tell them apart, and how to know when a scheduled run did not happen.</p>
 
 ## Why is my scheduled workflow not running?
 
@@ -20,11 +20,11 @@ gh api repos/OWNER/REPO/actions/workflows --jq '.workflows[] | "\(.state)\t\(.pa
 gh run list --workflow nightly.yml --event schedule
 ```
 
-The first command prints each workflow’s state: `active`, or a reason it is not, such as `disabled_inactivity` or `disabled_manually`. The second lists the runs the schedule started. An empty list for an active workflow points to causes 1 and 3; a list with holes in it, to cause 4.
+The first command prints each workflow’s state: `active`, or a reason it is not, such as `disabled_inactivity` or `disabled_manually`. The second lists the runs the schedule started. A workflow that only exists on another branch may be missing from the first list entirely. An empty run list for an active workflow points to cause 1, or to a file that does not parse (cause 3); a list with holes in it, to cause 4.
 
 ### 1. The workflow is not on the default branch
 
-GitHub’s documentation is short on this: *"Scheduled workflows will only run on the default branch."* The `schedule` event *"will only trigger a workflow run if the workflow file exists on the default branch"*, and the run uses *"the latest commit on the default branch."* A schedule added on a feature branch, or merged into `develop` while the default branch is `main`, does not run until it reaches the default branch. The same goes for a change to the cron: until it is merged there, the old schedule stays in force.
+[GitHub’s documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows) is short on this: *"Scheduled workflows will only run on the default branch."* The `schedule` event *"will only trigger a workflow run if the workflow file exists on the default branch"*, and the run uses *"the latest commit on the default branch."* A schedule added on a feature branch, or merged into `develop` while the default branch is `main`, does not run until it reaches the default branch. The same goes for a change to the cron: until it is merged there, the old schedule stays in force.
 
 To confirm, open the workflow file on the default branch, or check which branch is the default in the repository’s settings.
 
@@ -53,12 +53,12 @@ Three things catch people out:
   ```yaml
   on:
     schedule:
-      - cron: '0 2 * * *'
+      - cron: '30 4 * * *'
         timezone: 'Europe/Paris'
   ```
 
 - **Only five POSIX fields.** *"GitHub Actions does not support the non-standard syntax `@yearly`, `@monthly`, `@weekly`, `@daily`, `@hourly`, and `@reboot`."* And *"the shortest interval you can run scheduled workflows is once every 5 minutes."*
-- **The value must be quoted.** In YAML, a value that starts with `*` is an alias, so `cron: * * * * *` is not a string at all and the file does not parse: a YAML parser stops with `while scanning an alias`. Always write the cron between quotes.
+- **The value must be quoted.** In YAML, a value that starts with `*` is an alias, so `cron: * * * * *` is not a string at all and the file does not parse: a YAML parser stops with `while scanning an alias`. Always write the cron between quotes. To confirm, look in the Actions tab for an “Invalid workflow file” run on the commit that changed the file.
 
 Adding `workflow_dispatch:` next to `schedule:` lets you start the workflow by hand from the Actions tab, which separates "the job fails" from "the schedule does not fire".
 
@@ -66,17 +66,17 @@ Adding `workflow_dispatch:` next to `schedule:` lets you start the workflow by h
 
 This one is not a mistake in your workflow. The documentation warns: *"The `schedule` event can be delayed during periods of high loads of GitHub Actions workflow runs. High load times include the start of every hour. If the load is sufficiently high enough, some queued jobs may be dropped."*
 
-How much that matters depends on the repository and the moment, but it can be a lot. On our own public repository, a workflow scheduled every five minutes (`*/5 * * * *`), with a job that finishes in well under a minute, ran **15 times in the seven days to 6 December 2026**, out of 2,016 scheduled times, and once went 25 hours without a run. Every run that did start succeeded: nothing in the workflow’s history shows the runs that never started.
+How much that matters depends on the repository and the moment, but it can be a lot. On [our own public repository](https://github.com/liliang-dev/SilenceWatch/blob/main/.github/workflows/uptime.yml), a workflow scheduled every five minutes (`*/5 * * * *`), with a job that finishes in well under a minute, ran **15 times in the seven days to 6 December 2026**, out of 2,016 scheduled times, and once went 25 hours without a run (counted with `gh api repos/liliang-dev/SilenceWatch/actions/workflows/uptime.yml/runs?event=schedule`). Every run that did start succeeded: nothing in the workflow’s history shows the runs that never started.
 
-To reduce the delay, follow GitHub’s advice and *"schedule your workflow to run at a different time of the hour"*: `17 2 * * *` rather than `0 2 * * *`. To be sure a job runs at a given time, a scheduled workflow is the wrong tool: a cron or a systemd timer on a machine you control, or a scheduler in your application, runs when it is told to.
+To reduce the delay, follow GitHub’s advice and *"schedule your workflow to run at a different time of the hour"*: `17 2 * * *` rather than `0 2 * * *`. To be sure a job runs at a given time, a scheduled workflow is the wrong tool: a cron or a systemd timer on a machine you control, or a scheduler in your application, is not queued behind other people’s jobs.
 
 ### 5. It ran, and the failure email went to someone else
 
-A scheduled run that fails does notify someone, but maybe not you: *"Notifications for scheduled workflows are sent to the user who last modified the cron syntax in the workflow file."* If that person has moved to other work, failures go unread. The run list from the first command shows them; so does the Actions tab.
+A scheduled run that fails does notify someone, but maybe not you: *"Notifications for scheduled workflows are sent to the user who last modified the cron syntax in the workflow file."* If the workflow was disabled and re-enabled, they go to whoever re-enabled it. If that person has moved to other work, failures go unread. `gh run list` above shows them; so does the Actions tab.
 
 ## Why nothing tells you
 
-A disabled workflow, a schedule that only exists on another branch, a cron that does not parse, a dropped run: none of them produces a failed run, so none of them sends a notification. The Actions tab shows what ran, never what should have.
+A disabled workflow, a schedule that only exists on another branch, a dropped run: none of them produces a failed run, so none of them sends a notification. (A file that does not parse shows up once, as an “Invalid workflow file” run on the push that broke it, and then never again.) The Actions tab shows what ran, never what should have.
 
 The way to see the gap is to have each successful run report itself to a service that knows the schedule and alerts when a report does not arrive, a [dead man’s switch](/dead-mans-switch/). With SilenceWatch, that is one step at the end of the job, with the ping URL kept in a repository secret:
 
@@ -98,7 +98,7 @@ jobs:
         run: curl -fsS -m 10 --retry 3 "${{ secrets.SILENCEWATCH_PING_URL }}/fail"
 ```
 
-Give the check the same cron, in UTC, and a grace period that covers the delays you are willing to accept; the [schedules and states](/docs/schedules-and-states/) page explains how the grace period works. A run that is late beyond it, never starts, or fails then raises an alert, whoever last edited the cron.
+Give the check the same cron and time zone (UTC, unless the schedule sets `timezone`), and a grace period that covers the delays you are willing to accept; the [schedules and states](/docs/schedules-and-states/) page explains how the grace period works. A run that is late beyond it, never starts, or fails then raises an alert, whoever last edited the cron.
 
 <div class="sw-cta">
   <LinkButton href="/docs/cron-examples/" variant="primary">GitHub Actions and cron examples <HeroIcon name="arrow" /></LinkButton>
@@ -114,7 +114,7 @@ Give the check the same cron, in UTC, and a grace period that covers the delays 
     { q: 'Do scheduled workflows run on other branches?', a: 'No. Scheduled workflows only run on the default branch, using its latest commit, and only if the workflow file exists there.' },
     { q: 'What time zone does a GitHub Actions cron use?', a: 'UTC by default. A schedule can set a timezone with an IANA name, such as Europe/Paris, next to its cron.' },
     { q: 'How do I re-enable a scheduled workflow GitHub disabled?', a: 'Open it in the Actions tab and click Enable workflow, or run gh workflow enable with the workflow file name. In a public repository it will be disabled again after another 60 days without activity.' },
-    { q: 'How can I be alerted when a scheduled workflow does not run?', a: 'Have the job report each successful run to a service that expects it on the same schedule and alerts when it is missing, a dead man’s switch. GitHub only notifies about runs that start and fail, and only the user who last changed the cron.' },
+    { q: 'How can I be alerted when a scheduled workflow does not run?', a: 'Have the job report each successful run to a service that expects it on the same schedule and alerts when it is missing, a dead man’s switch. GitHub only notifies about runs that start and fail, and only to the user who last changed the cron or re-enabled the workflow.' },
   ]}
 />
 
