@@ -26,6 +26,11 @@ called out under **Changed** with what to do about it.
 - **The site's Astro is updated to 7.4.11** for two advisories (GHSA-r3h5-4585-7x3w, moderate,
   and GHSA-mh32-jxcr-mh9f, low). The site is built as static pages, without the Node adapter the
   moderate one concerns; the supply-chain check fails from `moderate` up all the same.
+- **Dependency advisories of early December are closed by overrides**: cross-spawn 7.1.2
+  (GHSA-ghv9-86vm-4v8m, critical, and two high ones; Windows only, while the image runs on Linux),
+  glob 14.0.7 and minimatch 11.0.10 (three moderate ones about `ignore` patterns and `escape()`;
+  glob ships through `@fastify/static`, which passes no `ignore` pattern), and terser 5.51.4 (a
+  moderate one, build tooling only).
 
 ### Changed
 
@@ -33,6 +38,13 @@ called out under **Changed** with what to do about it.
   fastify 5.12.8, jose 6.2.17, nodemailer 10.5.0, cron-parser 5.10.4, @fastify/cors 11.4.1,
   tslib 2.9.1; for development, autocannon 9, jsdom 31, prettier 3.10, vitest 5.1, mypy 2.4.1
   and ruff 0.17.4; in CI, setup-java 6.2.0 and codeql-action 4.39.3.
+- Dependencies: Nest 11.2.11 (held there: 11.2.12 brings an ESM-only path-to-regexp that the
+  test runner cannot load), Angular 22.3.2 (CLI and build 22.3.0), better-auth 1.7.29, jose
+  6.2.19, nodemailer 10.6.3, cron 4.4.2, cron-parser 5.10.7, @fastify/cors 11.4.3; the Spring
+  Boot starter is built against Spring Boot 4.2.0 and ShedLock 7.12.0, and the example
+  application uses Spring Boot 4.2.0; for development, jsdom 31.0.1, vitest 5.1.2,
+  @types/node 26.6.11 and ruff 0.17.6; in CI, setup-node 7.2.0, setup-java 6.3.0 and
+  codeql-action 4.39.5.
 
 ## [0.10.0] — 2026-11-09
 
