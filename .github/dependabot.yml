@@ -81,6 +81,15 @@ updates:
       # condition as jose and Nest: delete when the tests run as ES modules.
       - dependency-name: '@fastify/static'
         versions: ['>=10.1.4']
+      # 11.2.12 pins @fastify/middie 9.3.9 exactly, and middie 9.3.7+ moved to
+      # path-to-regexp ^9, which is ESM-only: every end-to-end suite fails at
+      # import ("Must use import to load ES Module"), under Node 22 and 24
+      # alike. 11.2.11 pins middie 9.3.6, still on path-to-regexp ^8, and the
+      # four @nestjs packages are pinned exactly to it in packages/server. Same
+      # condition as jose, Nest 12 and @fastify/static: delete when the tests
+      # run as ES modules.
+      - dependency-name: '@nestjs/*'
+        versions: ['>=11.2.12']
     groups:
       # One pull request per family. Angular and Nest ship their packages in
       # lockstep, and splitting them produces PRs that cannot pass CI alone.

@@ -109,6 +109,38 @@ overrides:
   # suite. Delete this when @prisma/config asks for effect 3.22.1 or later.
   'effect@<3.22.1': '^3.22.4'
 
+  # GHSA-ghv9-86vm-4v8m (critical), GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f
+  # (high) — cross-spawn below 7.1.1 lets crafted arguments inject commands, on
+  # Windows only. It ships, through prisma > @prisma/dev > foreground-child, but
+  # the image runs on Linux, where the vulnerable code path does not exist.
+  # foreground-child and execa ask for ^7.0.x, so this only hurries a patch
+  # they would take on their own. Delete it once the lockfile resolves 7.1.1+.
+  'cross-spawn@>=7.0.0 <7.1.1': '^7.1.2'
+
+  # GHSA-qxr8-q827-836c and GHSA-c6wh-w8c3-cv3g (moderate) — glob up to 14.0.5
+  # mishandles `ignore` patterns (no brace-expansion limit; an absolute ignore
+  # skipped when the root contains braces). No 13.x or 10.x release is fixed, so
+  # both selectors cross a major. glob 13 ships through @fastify/static 10.1.3,
+  # pinned exactly in packages/server (see its note), which serves the web UI
+  # and passes no `ignore` patterns; the rest is Jest and the Nest CLI. glob 14
+  # keeps a CommonJS build, so the CommonJS server and Jest can still load it;
+  # verified by the end-to-end suite, which serves the SPA through
+  # @fastify/static. @fastify/static 11 asks for glob ^14: delete these when we
+  # move to it and Jest's own packages ask for 14.
+  'glob@>=13.0.0 <14.0.6': '^14.0.7'
+  'glob@>=10.0.0 <11.0.0': '^14.0.7'
+
+  # GHSA-c859-jr93-m5j4 (moderate) — minimatch.escape() output can match more or
+  # less than the literal it escaped. Reached through test-exclude (Jest
+  # coverage, dev only), which asks for ^10; no 10.x is fixed, so this crosses a
+  # major. glob 14, above, already asks for minimatch ^11.
+  'minimatch@>=9.0.0 <11.0.0': '^11.0.9'
+
+  # GHSA-6jpm-p5cq-9q44 (moderate) — terser below 5.51.3 copies an input source
+  # map's sourcesContent into its output. Reached through vite and webpack's
+  # terser plugin, build tooling only; a patch inside the same major.
+  'terser@>=5.0.0 <5.51.3': '^5.51.4'
+
   # GHSA-p68q-wchp-6fh7, -667r-xxjv-c9mm, -hwr6-493r-vm6h, -9q9j-q6p8-xq58 and
   # three more — fastify below 5.12.5. Among them an authentication bypass via
   # malformed URLs reaching encapsulated routes, and three ways around request
