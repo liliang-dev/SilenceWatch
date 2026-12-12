@@ -23,7 +23,7 @@
     "@angular/router": "^22.3.2",
     "@jsverse/transloco": "^8.4.0",
     "@silencewatch/shared": "workspace:^",
-    "@simplewebauthn/browser": "^14.0.0",
+    "@simplewebauthn/browser": "^14.2.0",
     "rxjs": "^7.8.1",
     "tslib": "^2.9.1"
   },
