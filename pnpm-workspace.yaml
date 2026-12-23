@@ -141,6 +141,22 @@ overrides:
   # terser plugin, build tooling only; a patch inside the same major.
   'terser@>=5.0.0 <5.51.3': '^5.51.4'
 
+  # GHSA-f763-mv98-7rv9 (high) — mysql2 up to 3.24.6 allows SQL injection when
+  # the MySQL server runs with NO_BACKSLASH_ESCAPES. It ships: the prisma CLI and
+  # @prisma/dev pin mysql2 3.24.4 exactly, and the image keeps prisma for
+  # `prisma migrate deploy`. SilenceWatch talks to PostgreSQL only, so the MySQL
+  # driver is never used; overridden because CI fails from moderate up. The fix
+  # is in 3.25 and later, a minor step past an exact pin, so it is verified with
+  # prisma version, generate and migrate deploy. Delete this when Prisma pins a
+  # fixed mysql2.
+  'mysql2@<3.24.7': '^3.25.0'
+
+  # GHSA-rfgr-cjwv-66j6 (moderate) — semver's range parser backtracks on a
+  # crafted range. semver 7 (via fastify, which ships) is now resolved to 7.8.6
+  # on its own; semver 6 comes through Babel inside Jest (dev only), whose lock
+  # entry does not move by itself. A patch inside the same major.
+  'semver@>=6.0.0 <6.3.2': '^6.3.2'
+
   # GHSA-p68q-wchp-6fh7, -667r-xxjv-c9mm, -hwr6-493r-vm6h, -9q9j-q6p8-xq58 and
   # three more — fastify below 5.12.5. Among them an authentication bypass via
   # malformed URLs reaching encapsulated routes, and three ways around request

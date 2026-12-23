@@ -38,6 +38,18 @@ auditConfig:
 # Advisories whose fix is a newer release of something an Astro dependency pins.
 # Delete one as soon as its parent ships the fix.
 overrides:
+  # GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr (high) and four moderate ones —
+  # domutils up to 4.0.2 spends quadratic time or overflows the stack on deeply
+  # nested documents; GHSA-4x64-245j-54h4 and two more (moderate) — css-what
+  # below 8.1.0 on crafted selectors. Reached through Astro > svgo > css-select 6,
+  # at build time, on this repository's own SVG files; nothing the published
+  # site serves contains them. No 3.x domutils or 7.x css-what is fixed, so both
+  # cross a major. svgo imports css-select's ES build, which loads both as ES
+  # modules, and passes its own tree adapter, so domutils' default adapter is not
+  # what walks the SVGs. Verified by building the site before and after: every
+  # file in dist/ is byte-identical. Delete these when svgo moves to css-select 7.
+  'domutils@>=1.0.0 <4.0.3': '^4.1.2'
+  'css-what@>=2.0.0 <8.1.0': '^8.1.0'
   # GHSA-68fv-2mgg-jv7q — source-map-js below 1.2.2 can be made to stall the event
   # loop by a crafted indexed source map. Reached by the build only (Astro, svgo,
   # css-tree), on source maps this site's own build produces.
