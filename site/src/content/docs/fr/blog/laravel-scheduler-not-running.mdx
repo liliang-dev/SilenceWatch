@@ -1,0 +1,136 @@
+---
+title: "Planificateur Laravel qui ne tourne pas : causes"
+description: "Des tâches Laravel planifiées qui ne tournent pas : cron qui échoue en silence, mode maintenance, verrou resté en place, fuseau horaire, tâche lente. Les vérifier."
+template: splash
+date: 2026-12-23
+---
+
+import { LinkButton } from '@astrojs/starlight/components';
+import HeroIcon from '../../../../components/HeroIcon.astro';
+import Faq from '../../../../components/Faq.astro';
+
+<p class="splash-lede">Des tâches Laravel qui ne tournent pas ont le plus souvent une entrée cron qui échoue en silence, une application restée en mode maintenance, un verrou <code>withoutOverlapping</code> laissé par une exécution tuée, un fuseau horaire qui déplace l’heure, ou une tâche lente devant elles. La sortie de Laravel cache la plupart de ces causes. Voici comment voir chacune, reproduite sur Laravel 13.49 et PHP 8.3, et comment être prévenu la prochaine fois qu’une tâche se tait.</p>
+
+## Pourquoi mon planificateur Laravel ne tourne pas ?
+
+Laravel n’exécute rien selon sa propre horloge. Une entrée cron appelle `schedule:run` chaque minute, et cette commande lance les tâches dues dans cette minute. La [documentation](https://laravel.com/docs/13.x/scheduling) donne la ligne :
+
+```bash
+* * * * * cd /path-to-your-project && php artisan schedule:run >> /dev/null 2>&1
+```
+
+Commencez donc par ce que Laravel croit planifié, puis lancez le planificateur à la main, avec l’utilisateur sous lequel cron le lance :
+
+```bash
+php artisan schedule:list
+sudo -u www-data php /path-to-your-project/artisan schedule:run
+```
+
+`schedule:list` affiche chaque tâche avec son expression cron et sa prochaine exécution. `schedule:run` écrit une ligne pour chaque tâche qu’il démarre. Ce que ces deux commandes montrent, et ce qu’elles taisent, oriente vers l’une des causes ci-dessous.
+
+### 1. L’entrée cron tourne, et échoue là où personne ne regarde
+
+`>> /dev/null 2>&1` jette tout ce qu’écrit le planificateur, erreurs comprises. Un cas réel sur Stack Overflow ce mois-ci : la tâche tournait à la main mais pas depuis cron, et le journal de cron montrait l’entrée se déclencher chaque minute. En écrivant la sortie dans un fichier, on a vu `could not find driver` : le PHP que lance cron est le PHP en ligne de commande, auquel manquait l’extension SQLite qu’avait le PHP du serveur web.
+
+Il en va de même du reste de l’environnement que cron donne à une commande : un autre utilisateur, un autre `PATH`, donc un autre `php`, aucun profil de shell. Et `schedule:run` sort avec le code 0 même quand une tâche échoue, si bien que même le code de sortie ne dit rien.
+
+Pour le confirmer, envoyez la sortie dans un fichier pendant quelques minutes :
+
+```bash
+* * * * * cd /path-to-your-project && /usr/bin/php artisan schedule:run >> storage/logs/schedule.log 2>&1
+```
+
+Utilisez le chemin complet du binaire PHP, et vérifiez que c’est celui qui a vos extensions : `/usr/bin/php -m`.
+
+### 2. L’application est en mode maintenance
+
+Les tâches planifiées *« ne tournent pas quand l’application est en mode maintenance »*, et le planificateur ne dit pas pourquoi. Après `php artisan down`, avec toutes les tâches planifiées `everyMinute()`, `schedule:run` n’a écrit que :
+
+```text
+INFO No scheduled commands are ready to run.
+```
+
+Un script de déploiement qui s’arrête sur une erreur entre `down` et `up` laisse toutes les tâches éteintes jusqu’à ce que quelqu’un remarque le site. Pour le confirmer, `php artisan about` affiche le mode maintenance, et le fichier `storage/framework/down` existe. Lancez `php artisan up`, et marquez les tâches qui doivent tourner malgré tout avec `->evenInMaintenanceMode()`.
+
+### 3. Un verrou `withoutOverlapping` a survécu à son exécution
+
+`withoutOverlapping()` pose un verrou dans le cache pendant que la tâche tourne. Si le processus est tué avant de pouvoir le libérer (le tueur de mémoire du noyau, un conteneur arrêté à la fin de son délai, `kill -9`), le verrou reste. Par défaut, il *« expire après 24 heures »*.
+
+Reproduit avec une tâche planifiée chaque minute : après qu’on a tué son exécution, le cache gardait son verrou avec une expiration le lendemain, et le `schedule:run` suivant a lancé les autres tâches sans rien dire de celle-ci. Pas de ligne `Skipping`, pas d’erreur : elle n’apparaissait simplement pas.
+
+Pour le confirmer, cherchez la ligne de la tâche dans la sortie de `schedule:run`, ou le verrou dans le cache. Puis effacez-le, et donnez au verrou une durée proche de l’exécution la plus longue de la tâche :
+
+```bash
+php artisan schedule:clear-cache
+```
+
+```php
+Schedule::command('reports:build')->hourly()->withoutOverlapping(90);
+```
+
+La documentation précise qu’effacer les verrous n’est *« en général nécessaire que si une tâche reste bloquée à cause d’un problème inattendu sur le serveur »* : un processus tué en est exactement un.
+
+### 4. Le fuseau horaire déplace l’heure
+
+Une tâche peut avoir son propre fuseau horaire. `schedule:list` affiche alors l’expression dans le fuseau de l’application, pas dans celui que vous avez écrit : avec l’application en UTC, `->dailyAt('02:00')->timezone('Europe/Paris')` apparaissait comme `0 1 * * *` en décembre. C’est juste, mais on croirait lire une autre tâche.
+
+La documentation prévient aussi qu’aux changements d’heure, une tâche planifiée *« peut tourner deux fois, voire pas du tout »*. Une tâche à 2 h 30 dans un fuseau qui passe de 2 h à 3 h n’a pas de 2 h 30 cette nuit-là. Pour le confirmer, lisez la prochaine exécution dans `schedule:list` ; pour éviter la question, planifiez en UTC, ou hors de l’heure où l’horloge change.
+
+### 5. Une tâche lente passe d’abord
+
+Par défaut, *« plusieurs tâches planifiées au même moment s’exécutent l’une après l’autre »*. Une tâche qui dure deux minutes retient toutes celles qui la suivent dans la même minute. Reproduit : une tâche due à 8 h 35, définie après une tâche de deux minutes, a démarré à 8 h 37. Une tâche bloquée les retient aussi longtemps qu’elle est bloquée.
+
+Pour le corriger, lancez les longues avec `->runInBackground()`, qui fonctionne pour les tâches `command` et `exec`, et donnez un délai maximal à chaque appel sortant.
+
+### 6. La tâche tourne, échoue, et est affichée comme réussie
+
+Pour une commande qui sort en erreur, la ligne du planificateur indique quand même `DONE` :
+
+```text
+2026-12-23 08:37:00 Running [false] .. 11.43ms DONE
+```
+
+L’exécution a pourtant échoué : un hook `->onFailure()` sur la tâche s’est déclenché. Si rien n’est attaché à un échec, la seule trace est la sortie de la commande, que l’entrée cron ci-dessus envoie dans `/dev/null`.
+
+### 7. Plusieurs serveurs
+
+Avec la même entrée cron sur plusieurs serveurs, chaque serveur lance chaque tâche. `->onOneServer()` réserve une tâche à l’un d’eux, mais seulement avec un verrou partagé : l’application doit utiliser le pilote de cache `database`, `memcached`, `dynamodb` ou `redis`, et tous les serveurs doivent communiquer avec *« le même serveur de cache central »*. Avec un cache en fichiers sur chaque serveur, le verrou reste local et la tâche tourne partout.
+
+## Pourquoi rien ne vous prévient
+
+Laravel ne garde aucune trace d’une exécution qui n’a pas démarré. Une entrée cron cassée, le mode maintenance et un verrou resté en place finissent de la même façon : aucune tâche ne tourne, aucune exception n’est levée, aucune ligne n’est écrite dans les journaux. Une commande en échec est affichée `DONE`. Le signal qui les couvre toutes, c’est **l’exécution manquante** : quelque chose qui connaît la planification de chaque tâche et remarque qu’une exécution n’arrive pas, un [dead man’s switch](/fr/dead-mans-switch/).
+
+Le package Laravel de SilenceWatch le fait sans changer la planification. Il écoute les événements que le planificateur émet déjà, déclare chaque tâche avec sa vraie expression cron, et signale le début, la fin et le code de sortie de chaque exécution : une commande en échec échoue donc dans SilenceWatch même quand Laravel affiche `DONE`. Comme il apprend la planification par `schedule:run`, lancez `php artisan silencewatch:sync` à la fin d’un déploiement : les checks existent alors même si cron ne démarre jamais sur le nouveau serveur.
+
+```bash
+composer require silencewatch/laravel
+```
+
+Dès lors, une tâche sautée à cause du mode maintenance ou d’un verrou resté en place, un planificateur que cron ne lance plus, ou une tâche qui échoue finissent de la même façon : son check passe *en retard*, puis *en panne*, et vous recevez une alerte. La [documentation du package Laravel](/fr/docs/laravel/) décrit l’installation.
+
+<div class="sw-cta">
+  <LinkButton href="/fr/docs/laravel/" variant="primary">Package Laravel <HeroIcon name="arrow" /></LinkButton>
+  <LinkButton href="https://app.silencewatch.com/login" variant="secondary">Être alerté quand un job s’arrête <HeroIcon name="arrow" /></LinkButton>
+</div>
+
+## Questions fréquentes
+
+<Faq
+  title="Questions fréquentes : tâches Laravel planifiées qui ne tournent pas"
+  items={[
+    { q: 'Pourquoi ma planification Laravel marche avec schedule:run mais pas depuis cron ?', a: 'Cron lance la commande sous un autre utilisateur, avec un autre PATH et souvent un autre binaire PHP, et l’entrée habituelle envoie toute la sortie dans /dev/null. Écrivez la sortie dans un fichier pendant quelques minutes : une extension PHP manquante ou une erreur de permission apparaît alors.' },
+    { q: 'Les tâches planifiées de Laravel tournent-elles en mode maintenance ?', a: 'Non. Les tâches planifiées ne tournent pas tant que l’application est en mode maintenance, sauf celles marquées avec evenInMaintenanceMode(). schedule:run dit seulement qu’aucune commande n’est prête à tourner.' },
+    { q: 'Pourquoi une tâche avec withoutOverlapping ne tourne-t-elle jamais ?', a: 'Son verrou est probablement encore dans le cache, laissé par une exécution tuée avant de pouvoir le libérer. Il expire après 24 heures par défaut ; php artisan schedule:clear-cache le supprime, et withoutOverlapping(minutes) réduit sa durée.' },
+    { q: 'Pourquoi mes tâches planifiées démarrent-elles en retard ?', a: 'Les tâches dues dans la même minute s’exécutent l’une après l’autre par défaut : une tâche lente ou bloquée retarde les suivantes. Utilisez runInBackground() pour les longues tâches command et exec, et des délais maximaux sur les appels sortants.' },
+    { q: 'Comment être alerté quand une tâche Laravel planifiée ne tourne plus ?', a: 'Faites signaler chaque exécution à un service qui connaît la planification de la tâche et alerte quand une exécution manque, un dead man’s switch. Le package Laravel de SilenceWatch le fait à partir des événements du planificateur, avec une seule clé d’API.' },
+  ]}
+/>
+
+## Voir aussi
+
+<ul class="sw-related">
+  <li><a href="/fr/blog/cron-not-running/">Cron qui ne s’exécute pas</a></li>
+  <li><a href="/fr/blog/systemd-timer-not-running/">Timer systemd qui ne se lance pas</a></li>
+  <li><a href="/fr/docs/laravel/">Documentation du package Laravel</a></li>
+  <li><a href="/fr/laravel/">Monitoring du planificateur Laravel</a></li>
+</ul>
