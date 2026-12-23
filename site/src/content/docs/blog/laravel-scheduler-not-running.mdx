@@ -1,0 +1,136 @@
+---
+title: "Laravel scheduler not running? Causes and fixes"
+description: "Laravel scheduled tasks that do not run: a cron entry that fails in silence, maintenance mode, a stale overlap lock, a time zone, a slow task. How to check each."
+template: splash
+date: 2026-12-23
+---
+
+import { LinkButton } from '@astrojs/starlight/components';
+import HeroIcon from '../../../components/HeroIcon.astro';
+import Faq from '../../../components/Faq.astro';
+
+<p class="splash-lede">Laravel tasks that do not run usually have a cron entry that fails in silence, an application left in maintenance mode, a <code>withoutOverlapping</code> lock left by a killed run, a time zone that moves the hour, or a slow task ahead of them. Laravel’s own output hides most of these. Here is how to see each one, reproduced on Laravel 13.49 and PHP 8.3, and how to be told the next time a task goes quiet.</p>
+
+## Why is my Laravel scheduler not running?
+
+Laravel does not run anything on its own schedule. One cron entry calls `schedule:run` every minute, and that command runs the tasks due in that minute. The [documentation](https://laravel.com/docs/13.x/scheduling) gives the line:
+
+```bash
+* * * * * cd /path-to-your-project && php artisan schedule:run >> /dev/null 2>&1
+```
+
+So start with what Laravel thinks is scheduled, then run the scheduler by hand, as the user cron runs it as:
+
+```bash
+php artisan schedule:list
+sudo -u www-data php /path-to-your-project/artisan schedule:run
+```
+
+`schedule:list` shows every task with its cron expression and its next run. `schedule:run` prints a line for each task it starts. What those two show, and what they leave out, points to one of the causes below.
+
+### 1. The cron entry runs, and fails where nobody looks
+
+`>> /dev/null 2>&1` throws away everything the scheduler prints, errors included. A typical case is [a Stack Overflow question from December 2026](https://stackoverflow.com/questions/80020012): the task ran by hand but not from cron, and the system log showed cron starting the entry every minute. Sending the output to a file instead of `/dev/null` showed `Illuminate\Database\QueryException` and `could not find driver`: the PHP that cron ran had no SQLite driver, and installing `php-sqlite3` fixed it.
+
+The same goes for the rest of the environment cron gives a command (the [cron post](/blog/cron-not-running/) covers it in detail): another user, another `PATH`, so another `php`, no shell profile. And `schedule:run` exits with 0 even when a task inside it fails, so not even the exit status tells you.
+
+To confirm, send the output to a file for a few minutes:
+
+```bash
+* * * * * cd /path-to-your-project && /usr/bin/php artisan schedule:run >> storage/logs/schedule.log 2>&1
+```
+
+Use the full path to the PHP binary, and check that it is the one with your extensions: `/usr/bin/php -m`. Also read `storage/logs/laravel.log`: Laravel logs a task that throws or exits with an error there.
+
+### 2. The application is in maintenance mode
+
+*"Your application’s scheduled tasks will not run when the application is in maintenance mode"*, and the scheduler does not say why. After `php artisan down`, with every task scheduled `everyMinute()`, `schedule:run` printed only:
+
+```text
+INFO No scheduled commands are ready to run.
+```
+
+A deploy script that stops on an error between `down` and `up` leaves every task off until someone notices the site. To confirm, `php artisan about` lists the maintenance mode, and the file `storage/framework/down` exists. Run `php artisan up`, and mark the tasks that must run anyway with `->evenInMaintenanceMode()`.
+
+### 3. A `withoutOverlapping` lock outlived its run
+
+`withoutOverlapping()` stores a lock in the cache while the task runs. If the process is killed before it can release it (the out-of-memory killer, a container stopped after its grace period, `kill -9`), the lock stays. *"By default, the lock will expire after 24 hours."*
+
+Reproduced with a task scheduled every minute: after its run was killed, the cache held its lock with an expiry one day later, and the next `schedule:run` started the other tasks and said nothing at all about this one. No `Skipping` line, no error: it simply was not in the list.
+
+To confirm, look for the task’s line in `schedule:run` output, or for the lock in the cache: with the database store, `SELECT cache_locks.key, expiration FROM cache_locks WHERE cache_locks.key LIKE '%framework/schedule-%';` (`expiration` is a Unix timestamp). Then clear it, and give the lock a lifetime a little longer than the task’s longest run:
+
+```bash
+php artisan schedule:clear-cache
+```
+
+```php
+Schedule::command('reports:build')->hourly()->withoutOverlapping(90);
+```
+
+The documentation says clearing is *"typically only necessary if a task becomes stuck due to an unexpected server problem"*: a killed process is exactly that.
+
+### 4. The time zone moves the hour
+
+A task can carry its own time zone. `schedule:list` then shows the expression in the application’s time zone, not the one you wrote: with the application in UTC, `->dailyAt('02:00')->timezone('Europe/Paris')` appeared as `0 1 * * *` in December. That is correct, but it reads like a different task; `php artisan schedule:list --timezone=Europe/Paris` shows `0 2 * * *`, the expression as written.
+
+The documentation also warns: *"When daylight saving time changes occur, your scheduled task may run twice or even not run at all."* A task at 02:30 in a zone that moves its clocks from 02:00 to 03:00 has no 02:30 on that night. To confirm, read the next run in `schedule:list`; to avoid the question, schedule in UTC, or outside the hour the clocks change.
+
+### 5. A slow task runs first
+
+*"By default, multiple tasks scheduled at the same time will execute sequentially."* A task that takes two minutes holds back every task after it in the same minute. Reproduced: a task due at 08:35, defined after a two-minute one, started at 08:37. A task that hangs holds them back for as long as it hangs.
+
+To fix, run the long ones with `->runInBackground()`, which works for `command` and `exec` tasks, and give every outgoing call a timeout.
+
+### 6. The task runs, fails, and is reported as done
+
+For a command that exits with an error, the scheduler’s own line still says `DONE`:
+
+```text
+2026-12-23 08:37:00 Running [false] .. 11.43ms DONE
+```
+
+The run failed all the same: an `->onFailure()` hook on the task fired, and Laravel wrote `Scheduled command [false] failed with exit code [1].` as an `ERROR` in `storage/logs/laravel.log`. That log line, or a hook you attach, is the only trace: the terminal says `DONE`, `schedule:run` exits with 0, and the command’s own output goes where the cron entry sends it, `/dev/null` above.
+
+### 7. Several servers
+
+With the same cron entry on several servers, every server runs every task. `->onOneServer()` keeps a task to one of them, but only with a shared lock: the application must use the `database`, `memcached`, `dynamodb` or `redis` cache driver, and *"all servers must be communicating with the same central cache server."* With a file cache per server, the lock is local and the task runs everywhere.
+
+## Why nothing tells you
+
+Laravel has no record of a run that did not start. A broken cron entry, maintenance mode and a stale lock all end the same way: no task runs, no exception is thrown, and no log line is written. A failing command is printed as `DONE` and recorded only in `storage/logs/laravel.log`. The signal that covers them all is the **missing run**: something that knows each task’s schedule and notices when a run does not arrive, a [dead man’s switch](/dead-mans-switch/).
+
+The SilenceWatch Laravel package does that without changing the schedule. It listens to the events the scheduler already fires, declares every task it can watch (a closure needs a `->name()`) with its real cron expression, and reports the start, the end and the exit code of each run, so a failing command fails in SilenceWatch even when Laravel prints `DONE`. Because it learns the schedule from `schedule:run`, run `php artisan silencewatch:sync` at the end of a deploy: the checks then exist even if cron never starts on the new server.
+
+```bash
+composer require silencewatch/laravel
+```
+
+From then on, a task skipped by maintenance mode or a stale lock, or a scheduler that cron no longer starts, sends nothing: its check goes *late*, then *down* once its grace period has passed, and you get an alert. A task that exits with an error reports its exit code, and its check goes *down* at once. The [schedules and states](/docs/schedules-and-states/) page gives the exact rules. The [Laravel package documentation](/docs/laravel/) covers the setup.
+
+<div class="sw-cta">
+  <LinkButton href="/docs/laravel/" variant="primary">Laravel package <HeroIcon name="arrow" /></LinkButton>
+  <LinkButton href="https://app.silencewatch.com/login" variant="secondary">Get alerted when a job stops <HeroIcon name="arrow" /></LinkButton>
+</div>
+
+## Frequently asked questions
+
+<Faq
+  title="Frequently asked questions: Laravel scheduled tasks that do not run"
+  items={[
+    { q: 'Why does my Laravel schedule work with schedule:run but not from cron?', a: 'Cron runs the command as another user, with another PATH and often another PHP binary, and the usual entry sends all output to /dev/null. Write the output to a file for a few minutes: a missing PHP extension or a permission error then shows up.' },
+    { q: 'Do Laravel scheduled tasks run in maintenance mode?', a: 'No. Scheduled tasks do not run while the application is in maintenance mode, unless a task is marked with evenInMaintenanceMode(). schedule:run then only says that no commands are ready to run.' },
+    { q: 'Why is a task with withoutOverlapping never running?', a: 'Its lock is probably still in the cache from a run that was killed before it could release it. The lock expires after 24 hours by default; php artisan schedule:clear-cache removes it, and withoutOverlapping(minutes) shortens its lifetime.' },
+    { q: 'Why do my scheduled tasks start late?', a: 'Tasks due in the same minute run one after another by default, so a slow or hanging task delays the next ones. Use runInBackground() for long command and exec tasks, and timeouts on outgoing calls.' },
+    { q: 'How can I be alerted when a Laravel scheduled task stops running?', a: 'Report every run to a service that knows the task’s schedule and alerts when a run is missing, a dead man’s switch. The SilenceWatch Laravel package does this from the scheduler’s own events, with one API key.' },
+  ]}
+/>
+
+## See also
+
+<ul class="sw-related">
+  <li><a href="/blog/cron-not-running/">Cron job not running</a></li>
+  <li><a href="/blog/systemd-timer-not-running/">systemd timer not running</a></li>
+  <li><a href="/docs/laravel/">Laravel package documentation</a></li>
+  <li><a href="/laravel/">Laravel scheduler monitoring</a></li>
+</ul>
