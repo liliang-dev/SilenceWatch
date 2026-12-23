@@ -31,6 +31,11 @@ called out under **Changed** with what to do about it.
   glob 14.0.7 and minimatch 11.0.10 (three moderate ones about `ignore` patterns and `escape()`;
   glob ships through `@fastify/static`, which passes no `ignore` pattern), and terser 5.51.4 (a
   moderate one, build tooling only).
+- **Dependency advisories of late December are closed**: mysql2 3.27.0 (GHSA-f763-mv98-7rv9,
+  high; it ships inside the prisma CLI, but SilenceWatch only talks to PostgreSQL), semver 7.8.6
+  and 6.3.2 (a moderate ReDoS), and, at build time only, domutils 4.1.2, css-what 8.1.0 and
+  postcss-selector-parser 7.2.1 (two high and nine moderate ones, through Angular's build and the
+  site's svgo).
 
 ### Changed
 
@@ -45,6 +50,10 @@ called out under **Changed** with what to do about it.
   application uses Spring Boot 4.2.0; for development, jsdom 31.0.1, vitest 5.1.2,
   @types/node 26.6.11 and ruff 0.17.6; in CI, setup-node 7.2.0, setup-java 6.3.0 and
   codeql-action 4.39.5.
+- Dependencies: Angular 22.3.3 (CDK and Material 22.3.4, CLI and build 22.3.1), better-auth
+  1.7.30, fastify 5.12.10, @fastify/helmet 13.2.1, jose 6.3.1, nodemailer 10.6.7, Transloco 8.4.1,
+  @simplewebauthn/browser 14.2.0; for development, prettier 3.10.3, jsdom 31.3.0, @types/node
+  26.6.12, ruff 0.17.7 and maven-surefire-plugin 3.7.0; in CI, codeql-action 4.39.6.
 
 ## [0.10.0] — 2026-11-09
 
