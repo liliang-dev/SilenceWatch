@@ -30,9 +30,9 @@ sudo -u www-data php /path-to-your-project/artisan schedule:run
 
 ### 1. The cron entry runs, and fails where nobody looks
 
-`>> /dev/null 2>&1` throws away everything the scheduler prints, errors included. A real case from Stack Overflow this month: the task ran by hand but not from cron, and the cron log showed the entry firing every minute. Writing the output to a file instead showed `could not find driver`. The PHP that cron starts is the command-line PHP, which lacked the SQLite extension the web server’s PHP had.
+`>> /dev/null 2>&1` throws away everything the scheduler prints, errors included. A typical case is [a Stack Overflow question from December 2026](https://stackoverflow.com/questions/80020012): the task ran by hand but not from cron, and the system log showed cron starting the entry every minute. Sending the output to a file instead of `/dev/null` showed `Illuminate\Database\QueryException` and `could not find driver`: the PHP that cron ran had no SQLite driver, and installing `php-sqlite3` fixed it.
 
-The same goes for the rest of the environment cron gives a command: another user, another `PATH`, so another `php`, no shell profile. And `schedule:run` exits with 0 even when a task inside it fails, so not even the exit status tells you.
+The same goes for the rest of the environment cron gives a command (the [cron post](/blog/cron-not-running/) covers it in detail): another user, another `PATH`, so another `php`, no shell profile. And `schedule:run` exits with 0 even when a task inside it fails, so not even the exit status tells you.
 
 To confirm, send the output to a file for a few minutes:
 
@@ -40,7 +40,7 @@ To confirm, send the output to a file for a few minutes:
 * * * * * cd /path-to-your-project && /usr/bin/php artisan schedule:run >> storage/logs/schedule.log 2>&1
 ```
 
-Use the full path to the PHP binary, and check that it is the one with your extensions: `/usr/bin/php -m`.
+Use the full path to the PHP binary, and check that it is the one with your extensions: `/usr/bin/php -m`. Also read `storage/logs/laravel.log`: Laravel logs a task that throws or exits with an error there.
 
 ### 2. The application is in maintenance mode
 
@@ -58,7 +58,7 @@ A deploy script that stops on an error between `down` and `up` leaves every task
 
 Reproduced with a task scheduled every minute: after its run was killed, the cache held its lock with an expiry one day later, and the next `schedule:run` started the other tasks and said nothing at all about this one. No `Skipping` line, no error: it simply was not in the list.
 
-To confirm, look for the task’s line in `schedule:run` output, or for the lock in the cache. Then clear it, and give the lock a lifetime close to the task’s longest run:
+To confirm, look for the task’s line in `schedule:run` output, or for the lock in the cache: with the database store, `SELECT key, expiration FROM cache_locks WHERE key LIKE '%framework/schedule-%';` (`expiration` is a Unix timestamp). Then clear it, and give the lock a lifetime a little longer than the task’s longest run:
 
 ```bash
 php artisan schedule:clear-cache
@@ -72,7 +72,7 @@ The documentation says clearing is *"typically only necessary if a task becomes 
 
 ### 4. The time zone moves the hour
 
-A task can carry its own time zone. `schedule:list` then shows the expression in the application’s time zone, not the one you wrote: with the application in UTC, `->dailyAt('02:00')->timezone('Europe/Paris')` appeared as `0 1 * * *` in December. That is correct, but it reads like a different task.
+A task can carry its own time zone. `schedule:list` then shows the expression in the application’s time zone, not the one you wrote: with the application in UTC, `->dailyAt('02:00')->timezone('Europe/Paris')` appeared as `0 1 * * *` in December. That is correct, but it reads like a different task; `php artisan schedule:list --timezone=Europe/Paris` shows `0 2 * * *`, the expression as written.
 
 The documentation also warns: *"When daylight saving time changes occur, your scheduled task may run twice or even not run at all."* A task at 02:30 in a zone that moves its clocks from 02:00 to 03:00 has no 02:30 on that night. To confirm, read the next run in `schedule:list`; to avoid the question, schedule in UTC, or outside the hour the clocks change.
 
@@ -90,7 +90,7 @@ For a command that exits with an error, the scheduler’s own line still says `D
 2026-12-23 08:37:00 Running [false] .. 11.43ms DONE
 ```
 
-The run failed all the same: an `->onFailure()` hook on the task fired. If nothing is attached to a failure, the only trace is the command’s own output, which the cron entry above sends to `/dev/null`.
+The run failed all the same: an `->onFailure()` hook on the task fired, and Laravel wrote `Scheduled command [false] failed with exit code [1].` as an `ERROR` in `storage/logs/laravel.log`. That log line, or a hook you attach, is the only trace: the terminal says `DONE`, `schedule:run` exits with 0, and the command’s own output goes where the cron entry sends it, `/dev/null` above.
 
 ### 7. Several servers
 
@@ -98,15 +98,15 @@ With the same cron entry on several servers, every server runs every task. `->on
 
 ## Why nothing tells you
 
-Laravel has no record of a run that did not start. A broken cron entry, maintenance mode and a stale lock all end the same way: no task runs, no exception is thrown, and no log line is written. A failing command is printed as `DONE`. The signal that covers them all is the **missing run**: something that knows each task’s schedule and notices when a run does not arrive, a [dead man’s switch](/dead-mans-switch/).
+Laravel has no record of a run that did not start. A broken cron entry, maintenance mode and a stale lock all end the same way: no task runs, no exception is thrown, and no log line is written. A failing command is printed as `DONE` and recorded only in `storage/logs/laravel.log`. The signal that covers them all is the **missing run**: something that knows each task’s schedule and notices when a run does not arrive, a [dead man’s switch](/dead-mans-switch/).
 
-The SilenceWatch Laravel package does that without changing the schedule. It listens to the events the scheduler already fires, declares every task with its real cron expression, and reports the start, the end and the exit code of each run, so a failing command fails in SilenceWatch even when Laravel prints `DONE`. Because it learns the schedule from `schedule:run`, run `php artisan silencewatch:sync` at the end of a deploy: the checks then exist even if cron never starts on the new server.
+The SilenceWatch Laravel package does that without changing the schedule. It listens to the events the scheduler already fires, declares every task it can watch (a closure needs a `->name()`) with its real cron expression, and reports the start, the end and the exit code of each run, so a failing command fails in SilenceWatch even when Laravel prints `DONE`. Because it learns the schedule from `schedule:run`, run `php artisan silencewatch:sync` at the end of a deploy: the checks then exist even if cron never starts on the new server.
 
 ```bash
 composer require silencewatch/laravel
 ```
 
-From then on, a task skipped by maintenance mode or a stale lock, a scheduler that cron no longer starts, or a task that fails ends the same way: its check goes *late*, then *down*, and you get an alert. The [Laravel package documentation](/docs/laravel/) covers the setup.
+From then on, a task skipped by maintenance mode or a stale lock, or a scheduler that cron no longer starts, sends nothing: its check goes *late*, then *down* once its grace period has passed, and you get an alert. A task that exits with an error reports its exit code, and its check goes *down* at once. The [schedules and states](/docs/schedules-and-states/) page gives the exact rules. The [Laravel package documentation](/docs/laravel/) covers the setup.
 
 <div class="sw-cta">
   <LinkButton href="/docs/laravel/" variant="primary">Laravel package <HeroIcon name="arrow" /></LinkButton>

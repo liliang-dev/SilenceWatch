@@ -1,6 +1,6 @@
 ---
 title: "Planificateur Laravel qui ne tourne pas : causes"
-description: "Des tâches Laravel planifiées qui ne tournent pas : cron qui échoue en silence, mode maintenance, verrou resté en place, fuseau horaire, tâche lente. Les vérifier."
+description: "Des tâches Laravel planifiées qui ne tournent pas : cron qui échoue en silence, mode maintenance, verrou resté, fuseau horaire, tâche lente. Comment vérifier."
 template: splash
 date: 2026-12-23
 ---
@@ -30,9 +30,9 @@ sudo -u www-data php /path-to-your-project/artisan schedule:run
 
 ### 1. L’entrée cron tourne, et échoue là où personne ne regarde
 
-`>> /dev/null 2>&1` jette tout ce qu’écrit le planificateur, erreurs comprises. Un cas réel sur Stack Overflow ce mois-ci : la tâche tournait à la main mais pas depuis cron, et le journal de cron montrait l’entrée se déclencher chaque minute. En écrivant la sortie dans un fichier, on a vu `could not find driver` : le PHP que lance cron est le PHP en ligne de commande, auquel manquait l’extension SQLite qu’avait le PHP du serveur web.
+`>> /dev/null 2>&1` jette tout ce qu’écrit le planificateur, erreurs comprises. [Une question Stack Overflow de décembre 2026](https://stackoverflow.com/questions/80020012) en est un cas typique : la tâche tournait à la main mais pas depuis cron, et le journal système montrait cron lancer l’entrée chaque minute. En envoyant la sortie dans un fichier plutôt que dans `/dev/null`, on a vu `Illuminate\Database\QueryException` et `could not find driver` : le PHP lancé par cron n’avait pas le pilote SQLite, et installer `php-sqlite3` a réglé le problème.
 
-Il en va de même du reste de l’environnement que cron donne à une commande : un autre utilisateur, un autre `PATH`, donc un autre `php`, aucun profil de shell. Et `schedule:run` sort avec le code 0 même quand une tâche échoue, si bien que même le code de sortie ne dit rien.
+Il en va de même du reste de l’environnement que cron donne à une commande (l’[article sur cron](/fr/blog/cron-not-running/) le détaille) : un autre utilisateur, un autre `PATH`, donc un autre `php`, aucun profil de shell. Et `schedule:run` sort avec le code 0 même quand une tâche échoue, si bien que même le code de sortie ne dit rien.
 
 Pour le confirmer, envoyez la sortie dans un fichier pendant quelques minutes :
 
@@ -40,7 +40,7 @@ Pour le confirmer, envoyez la sortie dans un fichier pendant quelques minutes :
 * * * * * cd /path-to-your-project && /usr/bin/php artisan schedule:run >> storage/logs/schedule.log 2>&1
 ```
 
-Utilisez le chemin complet du binaire PHP, et vérifiez que c’est celui qui a vos extensions : `/usr/bin/php -m`.
+Utilisez le chemin complet du binaire PHP, et vérifiez que c’est celui qui a vos extensions : `/usr/bin/php -m`. Lisez aussi `storage/logs/laravel.log` : Laravel y journalise une tâche qui lève une exception ou sort en erreur.
 
 ### 2. L’application est en mode maintenance
 
@@ -54,11 +54,11 @@ Un script de déploiement qui s’arrête sur une erreur entre `down` et `up` la
 
 ### 3. Un verrou `withoutOverlapping` a survécu à son exécution
 
-`withoutOverlapping()` pose un verrou dans le cache pendant que la tâche tourne. Si le processus est tué avant de pouvoir le libérer (le tueur de mémoire du noyau, un conteneur arrêté à la fin de son délai, `kill -9`), le verrou reste. Par défaut, il *« expire après 24 heures »*.
+`withoutOverlapping()` pose un verrou dans le cache pendant que la tâche tourne. Si le processus est tué avant de pouvoir le libérer (l’OOM killer, un conteneur arrêté à la fin de son délai, `kill -9`), le verrou reste. Par défaut, il *« expire après 24 heures »*.
 
 Reproduit avec une tâche planifiée chaque minute : après qu’on a tué son exécution, le cache gardait son verrou avec une expiration le lendemain, et le `schedule:run` suivant a lancé les autres tâches sans rien dire de celle-ci. Pas de ligne `Skipping`, pas d’erreur : elle n’apparaissait simplement pas.
 
-Pour le confirmer, cherchez la ligne de la tâche dans la sortie de `schedule:run`, ou le verrou dans le cache. Puis effacez-le, et donnez au verrou une durée proche de l’exécution la plus longue de la tâche :
+Pour le confirmer, cherchez la ligne de la tâche dans la sortie de `schedule:run`, ou le verrou dans le cache : avec le stockage en base, `SELECT key, expiration FROM cache_locks WHERE key LIKE '%framework/schedule-%';` (`expiration` est un horodatage Unix). Puis effacez-le, et donnez au verrou une durée un peu plus longue que l’exécution la plus longue de la tâche :
 
 ```bash
 php artisan schedule:clear-cache
@@ -72,7 +72,7 @@ La documentation précise qu’effacer les verrous n’est *« en général néc
 
 ### 4. Le fuseau horaire déplace l’heure
 
-Une tâche peut avoir son propre fuseau horaire. `schedule:list` affiche alors l’expression dans le fuseau de l’application, pas dans celui que vous avez écrit : avec l’application en UTC, `->dailyAt('02:00')->timezone('Europe/Paris')` apparaissait comme `0 1 * * *` en décembre. C’est juste, mais on croirait lire une autre tâche.
+Une tâche peut avoir son propre fuseau horaire. `schedule:list` affiche alors l’expression dans le fuseau de l’application, pas dans celui que vous avez écrit : avec l’application en UTC, `->dailyAt('02:00')->timezone('Europe/Paris')` apparaissait comme `0 1 * * *` en décembre. C’est juste, mais on croirait lire une autre tâche ; `php artisan schedule:list --timezone=Europe/Paris` affiche `0 2 * * *`, l’expression telle qu’écrite.
 
 La documentation prévient aussi qu’aux changements d’heure, une tâche planifiée *« peut tourner deux fois, voire pas du tout »*. Une tâche à 2 h 30 dans un fuseau qui passe de 2 h à 3 h n’a pas de 2 h 30 cette nuit-là. Pour le confirmer, lisez la prochaine exécution dans `schedule:list` ; pour éviter la question, planifiez en UTC, ou hors de l’heure où l’horloge change.
 
@@ -90,7 +90,7 @@ Pour une commande qui sort en erreur, la ligne du planificateur indique quand m�
 2026-12-23 08:37:00 Running [false] .. 11.43ms DONE
 ```
 
-L’exécution a pourtant échoué : un hook `->onFailure()` sur la tâche s’est déclenché. Si rien n’est attaché à un échec, la seule trace est la sortie de la commande, que l’entrée cron ci-dessus envoie dans `/dev/null`.
+L’exécution a pourtant échoué : un hook `->onFailure()` sur la tâche s’est déclenché, et Laravel a écrit `Scheduled command [false] failed with exit code [1].` en `ERROR` dans `storage/logs/laravel.log`. Cette ligne de journal, ou un hook que vous attachez, est la seule trace : le terminal affiche `DONE`, `schedule:run` sort avec le code 0, et la sortie de la commande va là où l’entrée cron l’envoie, ici `/dev/null`.
 
 ### 7. Plusieurs serveurs
 
@@ -98,15 +98,15 @@ Avec la même entrée cron sur plusieurs serveurs, chaque serveur lance chaque t
 
 ## Pourquoi rien ne vous prévient
 
-Laravel ne garde aucune trace d’une exécution qui n’a pas démarré. Une entrée cron cassée, le mode maintenance et un verrou resté en place finissent de la même façon : aucune tâche ne tourne, aucune exception n’est levée, aucune ligne n’est écrite dans les journaux. Une commande en échec est affichée `DONE`. Le signal qui les couvre toutes, c’est **l’exécution manquante** : quelque chose qui connaît la planification de chaque tâche et remarque qu’une exécution n’arrive pas, un [dead man’s switch](/fr/dead-mans-switch/).
+Laravel ne garde aucune trace d’une exécution qui n’a pas démarré. Une entrée cron cassée, le mode maintenance et un verrou resté en place finissent de la même façon : aucune tâche ne tourne, aucune exception n’est levée, aucune ligne n’est écrite dans les journaux. Une commande en échec est affichée `DONE`, et seul `storage/logs/laravel.log` l’enregistre. Le signal qui les couvre toutes, c’est **l’exécution manquante** : quelque chose qui connaît la planification de chaque tâche et remarque qu’une exécution n’arrive pas, un [dead man’s switch](/fr/dead-mans-switch/).
 
-Le package Laravel de SilenceWatch le fait sans changer la planification. Il écoute les événements que le planificateur émet déjà, déclare chaque tâche avec sa vraie expression cron, et signale le début, la fin et le code de sortie de chaque exécution : une commande en échec échoue donc dans SilenceWatch même quand Laravel affiche `DONE`. Comme il apprend la planification par `schedule:run`, lancez `php artisan silencewatch:sync` à la fin d’un déploiement : les checks existent alors même si cron ne démarre jamais sur le nouveau serveur.
+Le package Laravel de SilenceWatch le fait sans changer la planification. Il écoute les événements que le planificateur émet déjà, déclare chaque tâche qu’il peut surveiller (une closure a besoin d’un `->name()`) avec sa vraie expression cron, et signale le début, la fin et le code de sortie de chaque exécution : une commande en échec échoue donc dans SilenceWatch même quand Laravel affiche `DONE`. Comme il apprend la planification par `schedule:run`, lancez `php artisan silencewatch:sync` à la fin d’un déploiement : les checks existent alors même si cron ne démarre jamais sur le nouveau serveur.
 
 ```bash
 composer require silencewatch/laravel
 ```
 
-Dès lors, une tâche sautée à cause du mode maintenance ou d’un verrou resté en place, un planificateur que cron ne lance plus, ou une tâche qui échoue finissent de la même façon : son check passe *en retard*, puis *en panne*, et vous recevez une alerte. La [documentation du package Laravel](/fr/docs/laravel/) décrit l’installation.
+Dès lors, une tâche sautée à cause du mode maintenance ou d’un verrou resté en place, ou un planificateur que cron ne lance plus, n’envoie rien : son check passe *en retard*, puis *en panne* une fois son délai de grâce écoulé, et vous recevez une alerte. Une tâche qui sort en erreur envoie son code de sortie, et son check passe *en panne* aussitôt. La page [planifications et états](/fr/docs/schedules-and-states/) donne les règles exactes. La [documentation du package Laravel](/fr/docs/laravel/) décrit l’installation.
 
 <div class="sw-cta">
   <LinkButton href="/fr/docs/laravel/" variant="primary">Package Laravel <HeroIcon name="arrow" /></LinkButton>
