@@ -58,7 +58,7 @@ Un script de déploiement qui s’arrête sur une erreur entre `down` et `up` la
 
 Reproduit avec une tâche planifiée chaque minute : après qu’on a tué son exécution, le cache gardait son verrou avec une expiration le lendemain, et le `schedule:run` suivant a lancé les autres tâches sans rien dire de celle-ci. Pas de ligne `Skipping`, pas d’erreur : elle n’apparaissait simplement pas.
 
-Pour le confirmer, cherchez la ligne de la tâche dans la sortie de `schedule:run`, ou le verrou dans le cache : avec le stockage en base, `SELECT key, expiration FROM cache_locks WHERE key LIKE '%framework/schedule-%';` (`expiration` est un horodatage Unix). Puis effacez-le, et donnez au verrou une durée un peu plus longue que l’exécution la plus longue de la tâche :
+Pour le confirmer, cherchez la ligne de la tâche dans la sortie de `schedule:run`, ou le verrou dans le cache : avec le stockage en base, `SELECT cache_locks.key, expiration FROM cache_locks WHERE cache_locks.key LIKE '%framework/schedule-%';` (`expiration` est un horodatage Unix). Puis effacez-le, et donnez au verrou une durée un peu plus longue que l’exécution la plus longue de la tâche :
 
 ```bash
 php artisan schedule:clear-cache

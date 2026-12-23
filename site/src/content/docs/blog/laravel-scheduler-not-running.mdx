@@ -58,7 +58,7 @@ A deploy script that stops on an error between `down` and `up` leaves every task
 
 Reproduced with a task scheduled every minute: after its run was killed, the cache held its lock with an expiry one day later, and the next `schedule:run` started the other tasks and said nothing at all about this one. No `Skipping` line, no error: it simply was not in the list.
 
-To confirm, look for the task’s line in `schedule:run` output, or for the lock in the cache: with the database store, `SELECT key, expiration FROM cache_locks WHERE key LIKE '%framework/schedule-%';` (`expiration` is a Unix timestamp). Then clear it, and give the lock a lifetime a little longer than the task’s longest run:
+To confirm, look for the task’s line in `schedule:run` output, or for the lock in the cache: with the database store, `SELECT cache_locks.key, expiration FROM cache_locks WHERE cache_locks.key LIKE '%framework/schedule-%';` (`expiration` is a Unix timestamp). Then clear it, and give the lock a lifetime a little longer than the task’s longest run:
 
 ```bash
 php artisan schedule:clear-cache
