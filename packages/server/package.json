@@ -34,7 +34,7 @@
     "@silencewatch/shared": "workspace:^",
     "better-auth": "^1.7.30",
     "cron": "^4.4.2",
-    "cron-parser": "^5.10.7",
+    "cron-parser": "^5.11.0",
     "fastify": "^5.12.10",
     "jose": "^6.3.1",
     "nodemailer": "^10.6.7",

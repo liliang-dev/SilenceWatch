@@ -85,8 +85,8 @@ importers:
         specifier: ^4.4.2
         version: 4.4.2
       cron-parser:
-        specifier: ^5.10.7
-        version: 5.10.7
+        specifier: ^5.11.0
+        version: 5.11.0
       fastify:
         specifier: ^5.12.10
         version: 5.12.10
@@ -3286,8 +3286,8 @@ packages:
   create-require@1.1.1:
     resolution: {integrity: sha512-dcKFX3jn0MpIaXjisoRvexIJVEKzaq7z2rZKxf+MSr9TkdmHmsU4m2lcLojrj/FHl8mk5VxMmYA+ftRkP/3oKQ==}
 
-  cron-parser@5.10.7:
-    resolution: {integrity: sha512-ST6Y7vq40qyah/5sGTKpj2DpABiRL9khy8xC+amICUXbwAWXzzzWs11wxyV/hG+SVQHMLyUKRxBZpqElsJo8+Q==}
+  cron-parser@5.11.0:
+    resolution: {integrity: sha512-xdyeE3iQWwgRPaS3DJfVD/ZJ5doAdR6xZ8nSXxwWhfupKAUJ32kJKSYGycYl7BWNWoZUXsXKnizs/GcR2DkHyA==}
     engines: {node: '>=18'}
 
   cron@4.4.0:
@@ -8765,7 +8765,7 @@ snapshots:
 
   create-require@1.1.1: {}
 
-  cron-parser@5.10.7:
+  cron-parser@5.11.0:
     dependencies:
       luxon: 3.7.2
 
